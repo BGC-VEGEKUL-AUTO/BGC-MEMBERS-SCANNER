@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>BGC MEMBERS SCANNER</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111310;color:#f5f3ed;font:16px system-ui,sans-serif}main{max-width:480px;margin:auto;padding:28px 20px}.brand{text-align:center;color:#cdb98a;letter-spacing:2px;font-size:12px}h1{text-align:center;font-size:25px;letter-spacing:2px}p{line-height:1.6}button,input{font:inherit}button,a.action{display:block;width:100%;padding:16px;margin:12px 0;border:0;border-radius:9px;background:#cdb98a;color:#171914;font-weight:bold;text-align:center;text-decoration:none}button:disabled{opacity:.5}video{width:100%;max-height:55vh;object-fit:contain;border-radius:12px;background:#222}input{width:100%;padding:12px;color:white;background:#20251e;border:1px solid #887b59;border-radius:8px}label{display:block;margin:18px 0 8px}#status{min-height:3em;color:#e5d4a8}small{color:#aaa}[hidden]{display:none!important}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js" defer></script>
+</head>
+<body><main>
+<div class="brand">BEANS GARAGE COFFEE</div>
+<h1>MEMBERS SCANNER</h1>
+<p>会員証をカメラに映すと自動で読み取ります。</p>
+<video id="video" playsinline muted hidden></video>
+<button id="start" disabled>カメラを起動</button>
+<button id="stop" hidden>カメラを停止</button>
+<label for="photo">写真・QR画像から読み取る</label>
+<input id="photo" type="file" accept="image/*" disabled>
+<label for="code">会員番号で検索</label>
+<input id="code" autocomplete="off" placeholder="会員番号">
+<button id="search" disabled>会員を検索</button>
+<p id="status" role="status" aria-live="polite"></p>
+<a id="next" class="action" hidden>会員情報を開く</a>
+<small>画像は端末内で処理します。会員情報の閲覧にはスタッフ認証が必要です。</small>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let base,stream=null,generation=0,frame=0,last=0;
+const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
+function status(t){$('status').textContent=t}
+function setup(){
+ try{
+  const raw=new URLSearchParams(location.hash.slice(1)).get('app');
+  const u=new URL(raw||'');
+  if(u.origin!=='https://script.google.com'||!/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u.pathname)||u.search||u.hash)throw Error();
+  base=u.origin+u.pathname;
+  $('start').disabled=false;$('photo').disabled=false;$('search').disabled=false;
+  status('カメラを起動してください。')
+ }catch(e){status('設定済みの専用URLから開いてください。')}
+}
+function stop(){
+ ++generation;cancelAnimationFrame(frame);
+ if(stream)stream.getTracks().forEach(t=>t.stop());
+ stream=null;$('video').srcObject=null;$('video').hidden=true;$('stop').hidden=true;$('start').disabled=!base
+}
+function normalize(raw){
+ let s=String(raw||'').trim();
+ if(/^https?:\/\//i.test(s)){
+  const u=new URL(s);
+  if(u.origin+u.pathname!==base||u.searchParams.get('page')!=='staff')throw Error('対象外のQRコードです。');
+  s=u.searchParams.get('member')||''
+ }
+ s=s.toUpperCase().replace(/^BGC:/,'');
+ if(!/^(TEST-[A-F0-9]{32}|[A-F0-9]{12})$/.test(s))throw Error('会員番号を確認してください。');
+ return s
+}
+function finish(raw){
+ let code;try{code=normalize(raw)}catch(e){status(e.message);return false}
+ stop();
+ const u=new URL(base);
+ u.searchParams.set('page','staff');u.searchParams.set('member',code);
+ $('next').href=u.href;$('next').hidden=false;
+ status('読み取り完了。会員情報を開きます。');
+ location.assign(u.href);return true
+}
+function decode(src,w,h,max){
+ const scale=Math.min(1,max/Math.max(w,h));
+ canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+ ctx.drawImage(src,0,0,canvas.width,canvas.height);
+ const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
+ return window.jsQR(pixels.data,pixels.width,pixels.height,{inversionAttempts:'attemptBoth'})
+}
+async function start(){
+ if(!base)return;
+ stop();$('next').hidden=true;
+ if(typeof window.jsQR!=='function'){status('QRライブラリを読み込めません。再読み込みしてください。');return}
+ if(!navigator.mediaDevices?.getUserMedia){status('このブラウザではカメラを起動できません。SafariまたはChromeで開いてください。');return}
+ const seq=generation;$('start').disabled=true;status('カメラの許可を確認してください。');
+ try{
+  const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+  if(seq!==generation){s.getTracks().forEach(t=>t.stop());return}
+  stream=s;$('video').srcObject=s;$('video').hidden=false;$('stop').hidden=false;
+  await $('video').play();if(seq!==generation)return;
+  status('会員証のQRコードを映してください。');last=0;
+  const tick=now=>{
+   if(seq!==generation)return;
+   if(now-last>150&&$('video').readyState>=2){
+    last=now;
+    try{const r=decode($('video'),$('video').videoWidth,$('video').videoHeight,1100);if(r&&finish(r.data))return}catch(e){status('読み取りを続けています。')}
+   }
+   frame=requestAnimationFrame(tick)
+  };
+  frame=requestAnimationFrame(tick)
+ }catch(e){
+  if(seq!==generation)return;
+  stop();status('カメラを起動できません：'+(e.name||e.message)+'。ブラウザのカメラ許可を確認してください。')
+ }
+}
+$('start').onclick=start;
+$('stop').onclick=()=>{stop();status('カメラを停止しました。')};
+$('search').onclick=()=>finish($('code').value);
+$('code').addEventListener('keydown',e=>{if(e.key==='Enter'&&base)finish($('code').value)});
+$('photo').addEventListener('change',e=>{
+ const f=e.target.files[0];e.target.value='';
+ if(!f||!base)return;
+ stop();$('next').hidden=true;const seq=generation;
+ if(typeof window.jsQR!=='function'){status('QRライブラリを読み込めません。');return}
+ const img=new Image(),url=URL.createObjectURL(f);status('画像を読み取り中…');
+ img.onload=()=>{
+  try{
+   if(seq!==generation)return;
+   for(const n of [2200,1400,900]){const r=decode(img,img.naturalWidth,img.naturalHeight,n);if(r&&finish(r.data))return}
+   status('有効な会員証QRを検出できません。近くから撮影してください。')
+  }catch(e){status('画像の処理に失敗しました。')}finally{URL.revokeObjectURL(url)}
+ };
+ img.onerror=()=>{URL.revokeObjectURL(url);if(seq===generation)status('画像を開けませんでした。')};
+ img.src=url
+});
+window.addEventListener('pagehide',stop);
+window.addEventListener('DOMContentLoaded',setup);
+</script></body></html>
